@@ -68,7 +68,7 @@ def child(config: dict) -> dict:
     store = None
     if config["mode"] != "none":
         store = open_store(root, config["mode"], config["hot_capacity"] or 0, config["hot_backend"],
-                           config["row_format"] or "fp32", config["mmap_reads"])
+                           config["row_format"] or "fp32", config["reads"])
     peak = memory()
     with torch.inference_mode():
         for n, start in enumerate(range(0, len(data), batch)):
@@ -119,14 +119,14 @@ def main() -> None:
     from embedserve.data import CriteoArrays
 
     base = {"store": str(args.store), "batch_size": args.batch_size, "threads": args.threads,
-            "hot_capacity": None, "hot_backend": None, "row_format": None, "mmap_reads": None}
+            "hot_capacity": None, "hot_backend": None, "row_format": None, "reads": None}
     configs = [{**base, "mode": mode} for mode in ("none", "fp32", "int8")]
-    for mmap_reads in ([True, False] if args.no_mmap else [True]):
+    for reads in (["mmap", "buffered"] if args.no_mmap else ["mmap"]):
         for row_format in args.row_formats:
             for capacity in args.hot_capacities:
                 configs.append({**base, "mode": "two-tier", "hot_capacity": capacity,
                                 "hot_backend": args.hot_backend, "row_format": row_format,
-                                "mmap_reads": mmap_reads})
+                                "reads": reads})
     runs = []
     with tempfile.TemporaryDirectory() as tmp:
         data = CriteoArrays.load(args.data)
@@ -142,7 +142,7 @@ def main() -> None:
                 del run["data"]
                 runs.append(run)
                 print(f"{run['mode']:8s} format={run['row_format']} capacity={run['hot_capacity']} "
-                      f"mmap={run['mmap_reads']} footprint={run['peak_footprint_bytes'] / 1e6:.0f} MB "
+                      f"reads={run['reads']} footprint={run['peak_footprint_bytes'] / 1e6:.0f} MB "
                       f"rss={run['peak_rss_bytes'] / 1e6:.0f} MB "
                       f"payload={run['embedding_payload_bytes'] / 1e6:.1f} MB", flush=True)
     report = {

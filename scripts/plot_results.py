@@ -66,7 +66,10 @@ def load_memory(path: Path) -> dict[tuple, dict]:
     """Median peak memory per configuration, keyed by (mode, format, capacity, mmap)."""
     groups: dict[tuple, list[dict]] = {}
     for run in json.loads(path.read_text())["runs"]:
-        key = (run["mode"], run["row_format"], run["hot_capacity"], run["mmap_reads"])
+        reads = run.get("reads")
+        if reads is None and run.get("mmap_reads") is not None:  # older reports
+            reads = "mmap" if run["mmap_reads"] else "buffered"
+        key = (run["mode"], run["row_format"], run["hot_capacity"], reads)
         groups.setdefault(key, []).append(run)
     memory = {}
     for key, repeats in groups.items():
@@ -202,7 +205,7 @@ def memory_points(baselines, sweeps, memory):
             continue
         points = []
         for r in rs:
-            key = ("two-tier", row_format, r["hot_capacity"], True)
+            key = ("two-tier", row_format, r["hot_capacity"], "mmap")
             if key in memory:
                 points.append(((memory[key]["footprint"] - base) / MB,
                                r["lookup_batch_latency"]["p50_ms"], f"{pct(r):.0f}%"))
@@ -271,7 +274,7 @@ def memory_table(memory, total_rows: int) -> str:
     for (mode, row_format, capacity, mmap_reads), m in memory.items():
         if mode == "two-tier":
             hot = f"{capacity:,} ({100 * capacity / total_rows:.1f}%)"
-            reads = "mmap" if mmap_reads else "block cache"
+            reads = mmap_reads
         else:
             hot, reads = ("—", "—") if mode == "none" else ("all rows", "—")
         store = "no store (baseline)" if mode == "none" else mode

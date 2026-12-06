@@ -48,16 +48,22 @@ def test_opened_stores_match_in_memory_stores(exported, backend):
     np.testing.assert_array_equal(open_store(root, "fp32").lookup(IDS), fp32)
     np.testing.assert_array_equal(open_store(root, "int8").lookup(IDS), int8)
     for row_format, expected in (("fp32", fp32), ("int8", int8)):
-        for mmap_reads in (True, False):
-            with open_store(root, "two-tier", 3, backend, row_format, mmap_reads) as store:
+        for reads, cache in (("mmap", None), ("buffered", 1 << 20), ("direct", 1 << 20),
+                             ("direct", 0)):
+            with open_store(root, "two-tier", 3, backend, row_format, reads, cache) as store:
                 np.testing.assert_array_equal(store.lookup(IDS), expected)
                 np.testing.assert_array_equal(store.lookup(IDS), expected)
                 assert store.stats()["hot_rows"] == 3
+                assert store.stats()["reads"] == reads
     assert (root / "tiers-fp32").is_dir()  # opened stores leave the export in place
 
 
 def test_open_rejects_bad_arguments(exported):
     _, root = exported
+    with pytest.raises(ValueError, match="reads"):
+        open_store(root, "two-tier", 3, reads="async")
+    with pytest.raises(ValueError, match="block cache"):
+        open_store(root, "two-tier", 3, reads="direct", block_cache_bytes=-1)
     with pytest.raises(ValueError):
         open_store(root, "int4")
     with pytest.raises(ValueError):

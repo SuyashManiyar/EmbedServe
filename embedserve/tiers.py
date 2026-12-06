@@ -26,7 +26,7 @@ from __future__ import annotations
 from collections import OrderedDict
 
 import numpy as np
-from rocksdict import AccessType, DBCompressionType, Options, Rdict
+from rocksdict import AccessType, BlockBasedOptions, Cache, DBCompressionType, Options, Rdict
 
 from embedserve.quantize import quantize_int8
 
@@ -38,6 +38,7 @@ except ImportError:  # extension not built
 Key = tuple[int, int]  # (table, row id)
 HOT_BACKENDS = ("python", "cpp")
 ROW_FORMATS = ("fp32", "int8")
+READ_MODES = ("mmap", "buffered", "direct")
 
 
 def cpp_available() -> bool:
@@ -138,21 +139,43 @@ class InMemoryColdTier:
 class RocksDBColdTier:
     """RocksDB-backed cold tier. Keys are 12 bytes: table (u32) + row id (u64), big-endian.
 
-    Compression is off because embedding rows don't compress. With mmap_reads
-    (the default) SST files are read through mmap, which makes cold reads cheaper
-    but maps file pages into the process; without it, reads go through RocksDB's
-    block cache. read_only opens an existing database without writing to it.
+    Compression is off because embedding rows don't compress. `reads` picks how
+    SST files are read:
+
+    - "mmap" (the default): memory-mapped. Fastest when the files are in the OS
+      page cache, but mapped pages count in the process's resident memory.
+    - "buffered": ordinary reads through the OS page cache.
+    - "direct": direct I/O that bypasses the page cache, so reads come from disk
+      unless the block is in RocksDB's own block cache. Evict the files from the
+      page cache first (embedserve.sysinfo.evict_from_page_cache) for cold reads.
+
+    block_cache_bytes sets RocksDB's block cache size (0 disables it; None keeps
+    RocksDB's default). read_only opens an existing database without writing.
     """
 
     def __init__(self, path: str, dim: int, row_format: str = "fp32",
-                 read_only: bool = False, mmap_reads: bool = True):
+                 read_only: bool = False, reads: str = "mmap",
+                 block_cache_bytes: int | None = None):
+        if reads not in READ_MODES:
+            raise ValueError(f"reads must be one of {READ_MODES}")
+        if block_cache_bytes is not None and block_cache_bytes < 0:
+            raise ValueError("block cache size must be nonnegative")
         self.dim = dim
         self.row_format = row_format
         self.width = record_width(dim, row_format)
+        self.reads = reads
         options = Options(raw_mode=True)
         options.create_if_missing(not read_only)
         options.set_compression_type(DBCompressionType.none())
-        options.set_allow_mmap_reads(mmap_reads)
+        options.set_allow_mmap_reads(reads == "mmap")
+        options.set_use_direct_reads(reads == "direct")
+        if block_cache_bytes is not None:
+            table = BlockBasedOptions()
+            if block_cache_bytes == 0:
+                table.disable_cache()
+            else:
+                table.set_block_cache(Cache(block_cache_bytes))
+            options.set_block_based_table_factory(table)
         access = AccessType.read_only() if read_only else AccessType.read_write()
         self._db = Rdict(path, options=options, access_type=access)
 

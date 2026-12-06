@@ -139,14 +139,15 @@ class TwoTierStore(EmbeddingStore):
 
     @classmethod
     def open(cls, path: Path, table_sizes: list[int], dim: int, hot_capacity: int,
-             hot_backend: str = "python", row_format: str = "fp32", mmap_reads: bool = True):
+             hot_backend: str = "python", row_format: str = "fp32", reads: str = "mmap",
+             block_cache_bytes: int | None = None):
         """Serve an existing database (see embedserve.export) read-only, loading no tables."""
         if hot_capacity < 0:
             raise ValueError("hot capacity must be nonnegative")
         store = cls._bare(table_sizes, dim)
         store._directory = None
         store.cold = RocksDBColdTier(str(path), store.dim, row_format, read_only=True,
-                                     mmap_reads=mmap_reads)
+                                     reads=reads, block_cache_bytes=block_cache_bytes)
         try:
             store.manager = TierManager(store.dim, hot_capacity, store.cold, hot_backend)
         except BaseException:
@@ -178,6 +179,7 @@ class TwoTierStore(EmbeddingStore):
             "hot_capacity": self.manager.hot.capacity,
             "hot_backend": self.manager.hot_backend,
             "row_format": self.manager.row_format,
+            "reads": self.cold.reads,
         }
 
     def close(self) -> None:

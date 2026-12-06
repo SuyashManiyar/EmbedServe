@@ -78,8 +78,13 @@ def _split(rows: np.ndarray, table_sizes: list[int]) -> list[np.ndarray]:
     return np.split(rows, np.cumsum(table_sizes)[:-1])
 
 
+def tier_path(root: Path, row_format: str) -> Path:
+    return root / f"tiers-{row_format}"
+
+
 def open_store(root: Path, mode: str, hot_capacity: int = 0, hot_backend: str = "python",
-               row_format: str = "fp32", mmap_reads: bool = True) -> EmbeddingStore:
+               row_format: str = "fp32", reads: str = "mmap",
+               block_cache_bytes: int | None = None) -> EmbeddingStore:
     """Open one store from an exported directory."""
     meta = load_meta(root)
     sizes = meta["table_sizes"]
@@ -89,6 +94,6 @@ def open_store(root: Path, mode: str, hot_capacity: int = 0, hot_backend: str = 
         q, scale = np.load(root / "int8.npy"), np.load(root / "int8_scale.npy")
         return INT8Store.from_quantized(list(zip(_split(q, sizes), _split(scale, sizes))))
     if mode == "two-tier":
-        return TwoTierStore.open(root / f"tiers-{row_format}", sizes, meta["dim"], hot_capacity,
-                                 hot_backend, row_format, mmap_reads)
+        return TwoTierStore.open(tier_path(root, row_format), sizes, meta["dim"], hot_capacity,
+                                 hot_backend, row_format, reads, block_cache_bytes)
     raise ValueError(f"mode must be one of {STORE_MODES}")
