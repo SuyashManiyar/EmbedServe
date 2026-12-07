@@ -1,4 +1,4 @@
-// C++ LRU hot tier for TierManager.
+// C++ hot tier for TierManager, with LRU or S3-FIFO eviction.
 //
 // Rows live in one contiguous buffer of fixed-width records. A record is either
 // dim FP32 values, or dim INT8 values followed by one FP32 scale; INT8 records
@@ -12,13 +12,18 @@
 // positions, promoting found rows into the LRU with one copy. There is no
 // intermediate record array and no second decoded copy.
 //
-// Semantics match the Python HotTier + TierManager exactly: a repeated key that
+// S3-FIFO (Yang et al., SOSP 2023) keeps a small FIFO (10% of capacity), a main
+// FIFO with 2-bit reinsertion and a ghost FIFO of recently evicted keys, the
+// same as scripts/cachesim.cpp. A hit only bumps a counter, with no list move.
+//
+// With LRU, semantics match the Python HotTier + TierManager exactly: a repeated key that
 // missed earlier in the same batch counts as a hit, a hot hit moves the row to
 // most recent, and misses are inserted in first-seen order after the fetch.
 
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
@@ -107,12 +112,19 @@ using MaskArray = py::array_t<bool, py::array::c_style | py::array::forcecast>;
 
 class HotTier {
 public:
-    HotTier(std::int64_t capacity, std::int64_t dim, bool quantized)
-        : capacity_(check_capacity(capacity)), dim_(dim), quantized_(quantized),
+    HotTier(std::int64_t capacity, std::int64_t dim, bool quantized, bool s3fifo)
+        : capacity_(check_capacity(capacity)), dim_(dim), quantized_(quantized), s3fifo_(s3fifo),
           width_(quantized ? dim + static_cast<std::int64_t>(sizeof(float))
                            : dim * static_cast<std::int64_t>(sizeof(float))),
-          index_(static_cast<std::size_t>(capacity)) {
+          index_(static_cast<std::size_t>(capacity)),
+          s_cap_(std::max<std::int64_t>(1, capacity / 10)),
+          m_cap_(std::max<std::int64_t>(1, capacity - s_cap_)),
+          ghost_(s3fifo ? static_cast<std::size_t>(m_cap_) : 0) {
         if (dim <= 0) throw std::invalid_argument("dim must be positive");
+        if (s3fifo_) {
+            freq_.assign(capacity, 0);
+            ring_.assign(static_cast<std::size_t>(m_cap_), kEmpty);
+        }
         rows_.resize(static_cast<std::size_t>(capacity * width_));
         keys_.resize(capacity);
         prev_.resize(capacity);
@@ -142,7 +154,7 @@ public:
                 const std::uint64_t key = make_key(tables[i], ids[i]);
                 const std::int32_t s = index_.find(key);
                 if (s != kNone) {
-                    touch(s);
+                    on_hit(s);
                     read_row(s, o + i * dim_);
                     ++hits;
                     continue;
@@ -271,39 +283,103 @@ private:
 
     void read_row(std::int32_t s, float* out) { decode(slot_row(s), out); }
 
-    void unlink(std::int32_t s) {
-        if (prev_[s] != kNone) next_[prev_[s]] = next_[s]; else head_ = next_[s];
-        if (next_[s] != kNone) prev_[next_[s]] = prev_[s]; else tail_ = prev_[s];
+    struct List {  // intrusive list over slots: head = oldest, tail = newest
+        std::int32_t head = kNone, tail = kNone;
+        std::int64_t size = 0;
+    };
+
+    void unlink(List& l, std::int32_t s) {
+        if (prev_[s] != kNone) next_[prev_[s]] = next_[s]; else l.head = next_[s];
+        if (next_[s] != kNone) prev_[next_[s]] = prev_[s]; else l.tail = prev_[s];
+        --l.size;
     }
 
-    void push_back(std::int32_t s) {  // tail = most recently used
-        prev_[s] = tail_;
+    void push_back(List& l, std::int32_t s) {
+        prev_[s] = l.tail;
         next_[s] = kNone;
-        if (tail_ != kNone) next_[tail_] = s; else head_ = s;
-        tail_ = s;
+        if (l.tail != kNone) next_[l.tail] = s; else l.head = s;
+        l.tail = s;
+        ++l.size;
     }
 
-    void touch(std::int32_t s) {
-        if (s == tail_) return;
-        unlink(s);
-        push_back(s);
+    void on_hit(std::int32_t s) {
+        if (s3fifo_) {
+            if (freq_[s] < 3) ++freq_[s];
+        } else if (s != lru_.tail) {
+            unlink(lru_, s);
+            push_back(lru_, s);
+        }
+    }
+
+    void free_slot(std::int32_t s) {
+        index_.erase(keys_[s]);
+        free_.push_back(s);
+    }
+
+    void evict_main() {
+        while (main_.size) {
+            const std::int32_t s = main_.head;
+            unlink(main_, s);
+            if (freq_[s]) { --freq_[s]; push_back(main_, s); }
+            else { free_slot(s); return; }
+        }
+    }
+
+    void evict_small() {
+        while (small_.size) {
+            const std::int32_t s = small_.head;
+            unlink(small_, s);
+            if (freq_[s] > 1) {
+                push_back(main_, s);
+                if (main_.size > m_cap_) evict_main();
+            } else {
+                free_slot(s);
+                ghost_push(keys_[s]);
+                return;
+            }
+        }
+    }
+
+    void ghost_push(std::uint64_t key) {
+        const std::uint64_t old = ring_[ghost_pos_];
+        if (old != kEmpty && ghost_.find(old) == static_cast<std::int32_t>(ghost_pos_)) ghost_.erase(old);
+        ring_[ghost_pos_] = key;
+        ghost_.insert(key, static_cast<std::int32_t>(ghost_pos_));
+        ghost_pos_ = (ghost_pos_ + 1) % ring_.size();
+    }
+
+    std::int32_t take_slot() {
+        if (free_.empty()) return static_cast<std::int32_t>(used_++);
+        const std::int32_t s = free_.back();
+        free_.pop_back();
+        return s;
     }
 
     void put(std::uint64_t key, const std::uint8_t* record) {
         std::int32_t s = index_.find(key);
         if (s != kNone) {
-            touch(s);
+            on_hit(s);
+        } else if (s3fifo_) {
+            while (small_.size + main_.size >= capacity_) {
+                if (small_.size >= s_cap_ || main_.size == 0) evict_small(); else evict_main();
+            }
+            s = take_slot();
+            index_.insert(key, s);
+            keys_[s] = key;
+            freq_[s] = 0;
+            if (ghost_.find(key) != kNone) { ghost_.erase(key); push_back(main_, s); }
+            else push_back(small_, s);
         } else {
             if (used_ < capacity_) {
                 s = static_cast<std::int32_t>(used_++);
             } else {  // evict least recently used, reuse its slot
-                s = head_;
+                s = lru_.head;
+                unlink(lru_, s);
                 index_.erase(keys_[s]);
-                unlink(s);
             }
             index_.insert(key, s);
             keys_[s] = key;
-            push_back(s);
+            push_back(lru_, s);
         }
         std::memcpy(slot_row(s), record, static_cast<std::size_t>(width_));
     }
@@ -315,22 +391,27 @@ private:
     }
 
     std::int64_t capacity_, dim_;
-    bool quantized_;
+    bool quantized_, s3fifo_;
     std::int64_t width_, used_ = 0;
     std::vector<std::uint8_t> rows_;
     std::vector<std::uint64_t> keys_;
-    std::vector<std::int32_t> prev_, next_;
-    std::int32_t head_ = kNone, tail_ = kNone;
+    std::vector<std::int32_t> prev_, next_, free_;
     FlatMap index_;
+    List lru_, small_, main_;
+    std::int64_t s_cap_, m_cap_;
+    std::vector<std::uint8_t> freq_;     // S3-FIFO access counter per slot, 0..3
+    FlatMap ghost_;                      // S3-FIFO ghost key -> ring position
+    std::vector<std::uint64_t> ring_;
+    std::size_t ghost_pos_ = 0;
 };
 
 }  // namespace
 
 PYBIND11_MODULE(_hot, m) {
-    m.doc() = "C++ LRU hot tier with batched lookup";
+    m.doc() = "C++ hot tier (LRU or S3-FIFO) with batched lookup";
     py::class_<HotTier>(m, "HotTier")
-        .def(py::init<std::int64_t, std::int64_t, bool>(), py::arg("capacity"), py::arg("dim"),
-             py::arg("quantized") = false)
+        .def(py::init<std::int64_t, std::int64_t, bool, bool>(), py::arg("capacity"),
+             py::arg("dim"), py::arg("quantized") = false, py::arg("s3fifo") = false)
         .def("lookup", &HotTier::lookup, py::arg("tables"), py::arg("ids"))
         .def("put_batch", &HotTier::put_batch, py::arg("tables"), py::arg("ids"),
              py::arg("records"), py::arg("found"))

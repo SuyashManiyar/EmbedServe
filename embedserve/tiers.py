@@ -18,7 +18,8 @@ INT8 records are dequantized as they are read.
 
 Two hot-tier backends give identical results and statistics: "python" (an
 OrderedDict LRU, one Python step per ID) and "cpp" (embedserve._hot, which runs
-both passes for the whole batch in C++). The cold-tier fetch is shared.
+both passes for the whole batch in C++). The cold-tier fetch is shared. A third,
+"cpp_s3fifo", is the C++ tier with S3-FIFO eviction instead of LRU.
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ except ImportError:  # extension not built
     _hot = None
 
 Key = tuple[int, int]  # (table, row id)
-HOT_BACKENDS = ("python", "cpp")
+HOT_BACKENDS = ("python", "cpp", "cpp_s3fifo")  # cpp_s3fifo: C++ with S3-FIFO eviction
 ROW_FORMATS = ("fp32", "int8")
 
 
@@ -201,10 +202,10 @@ class TierManager:
         self.dim = dim
         self.hot_backend = hot_backend
         self.row_format = cold.row_format
-        if hot_backend == "cpp":
+        if hot_backend != "python":
             if _hot is None:
                 raise RuntimeError("C++ hot tier not built; run `pip install -e .`")
-            self.hot = _hot.HotTier(hot_capacity, dim, self.row_format == "int8")
+            self.hot = _hot.HotTier(hot_capacity, dim, self.row_format == "int8", hot_backend == "cpp_s3fifo")
         else:
             self.hot = HotTier(hot_capacity)
         self.cold = cold
@@ -251,7 +252,7 @@ class TierManager:
 
     def _lookup_flat(self, tables: np.ndarray, ids: np.ndarray) -> np.ndarray:
         """Rows for (tables[k], ids[k]) pairs, visited in order."""
-        if self.hot_backend == "cpp":
+        if self.hot_backend != "python":
             out, hits, miss_tables, miss_ids, fill_pos, fill_slot = self.hot.lookup(tables, ids)
         else:
             out, hits, miss_tables, miss_ids, fill_pos, fill_slot = self._pass1_python(tables, ids)
@@ -259,7 +260,7 @@ class TierManager:
         self.misses += len(miss_ids)
         if len(fill_pos) == 0:
             return out
-        if self.hot_backend == "cpp":
+        if self.hot_backend != "python":
             # Cold records are bytes from the fetch. C++ decodes each one into
             # the output rows that need it and copies it into the hot tier.
             values = self.cold.get_values(miss_tables, miss_ids)
