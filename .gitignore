@@ -11,3 +11,4 @@ data/
 experiments/results/
 *.rocksdb/
 *.so
+scripts/cachesim

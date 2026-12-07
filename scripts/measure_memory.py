@@ -104,7 +104,7 @@ def main() -> None:
     p.add_argument("--rows", type=int, default=409600, help="validation rows served per run")
     p.add_argument("--hot-capacities", nargs="+", type=int, default=[12574, 62868, 251472])
     p.add_argument("--row-formats", nargs="+", choices=["fp32", "int8"], default=["fp32", "int8"])
-    p.add_argument("--hot-backend", choices=["python", "cpp"], default="cpp")
+    p.add_argument("--hot-backend", choices=["python", "cpp", "cpp_s3fifo"], default="cpp")
     p.add_argument("--no-mmap", action="store_true",
                    help="also measure two-tier stores reading through the block cache instead of mmap")
     p.add_argument("--batch-size", type=int, default=2048)

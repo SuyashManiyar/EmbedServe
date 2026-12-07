@@ -28,7 +28,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 MB = 1e6
 LATENCIES = ("lookup_batch_latency", "inference_batch_latency")
-BACKEND_NAMES = {"python": "Python", "cpp": "C++"}
+BACKEND_NAMES = {"python": "Python", "cpp": "C++", "cpp_s3fifo": "C++ S3-FIFO"}
 FORMAT_NAMES = {"fp32": "FP32", "int8": "INT8"}
 
 

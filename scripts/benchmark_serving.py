@@ -86,7 +86,7 @@ def main() -> None:
     p.add_argument("--data", type=Path, default=Path("data/processed/valid.npz"))
     p.add_argument("--mode", choices=["fp32", "int8", "two-tier"], default="two-tier")
     p.add_argument("--hot-capacity", type=int, default=251472)
-    p.add_argument("--hot-backend", choices=["python", "cpp"], default="cpp")
+    p.add_argument("--hot-backend", choices=["python", "cpp", "cpp_s3fifo"], default="cpp")
     p.add_argument("--row-format", choices=["fp32", "int8"], default="int8")
     p.add_argument("--rates", nargs="+", type=float, default=[1000, 2000, 4000, 8000, 16000])
     p.add_argument("--max-batch-sizes", nargs="+", type=int, default=[1, 256])

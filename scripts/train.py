@@ -57,6 +57,8 @@ def main() -> None:
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--eval-every", type=int, default=500, help="steps between progress lines")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--cold-dropout", type=float, default=0.0,
+                   help="chance per lookup that an ID outside the hottest 5%% of rows trains as row 0")
     args = p.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(args.seed)
@@ -74,13 +76,22 @@ def main() -> None:
     loss_fn = nn.BCEWithLogitsLoss()
     labels, dense, sparse = (torch.from_numpy(a) for a in (train.labels, train.dense, train.sparse))
 
+    if args.cold_dropout:  # fallback-aware training: the model sees the cheap path's row 0 for cold IDs
+        from exp_slices import hot_masks
+        cold = torch.from_numpy(~np.concatenate(hot_masks(train.sparse, vocab.sizes, 0.05)))
+        offsets = torch.from_numpy(np.cumsum([0, *vocab.sizes[:-1]]).astype(np.int64))
+
     t0 = time.perf_counter()
     step, running = 0, 0.0
     for epoch in range(args.epochs):
         order = torch.from_numpy(rng.permutation(len(train)))
         for i in range(0, len(train), args.batch_size):
             idx = order[i : i + args.batch_size]
-            loss = loss_fn(model(dense[idx], sparse[idx]), labels[idx])
+            sp = sparse[idx]
+            if args.cold_dropout:
+                drop = cold[sp.long() + offsets] & (torch.rand(sp.shape) < args.cold_dropout)
+                sp = torch.where(drop, torch.zeros_like(sp), sp)
+            loss = loss_fn(model(dense[idx], sp), labels[idx])
             dense_opt.zero_grad()
             sparse_opt.zero_grad()
             loss.backward()
