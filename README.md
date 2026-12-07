@@ -14,13 +14,13 @@ exactly what each one costs in memory, latency, throughput and accuracy.
 
 - **8× less memory at the same accuracy.** Serving from INT8 rows with a 20% hot tier adds 41 MB
   to the process, against 329 MB for FP32 tables in RAM. AUC changes by 2×10⁻⁶.
-- **Close to in-RAM latency.** That store looks up a batch of 2,048 requests in 5.6 ms (p50)
-  against 4.4 ms for FP32 in RAM.
-- **5.5× more requests per second with dynamic batching.** Single requests saturate the server
-  at about 5,800 req/s. With batching it sustained 31,700 req/s with a p50 of 4.2 ms and a p99
-  of 11 ms.
-- **The C++ hot tier is 7.2× faster than the Python one** at p50 for a 20% hot tier, and 10× at
-  p99.
+- **In-RAM tail latency.** That store looks up a batch of 2,048 requests in 4.4 ms at p50 and
+  7.1 ms at p99, against 3.8 ms and 7.4 ms for FP32 in RAM.
+- **3.5× more requests per second with dynamic batching.** Single requests saturate the server
+  at about 9,100 req/s. With batching it served 31,800 of the 32,000 req/s offered, with a p50
+  of 1.9 ms and a p99 of 5.1 ms.
+- **The C++ hot tier is 6.4× faster than the Python one** at p50 for a 20% hot tier, and 6.5×
+  at p99.
 
 ## How it works
 
@@ -265,12 +265,12 @@ batches. Each value is p50 / p99 in ms, the median of 3 interleaved runs.
 
 | Hot tier | FP32 in RAM | INT8 in RAM | Two-tier, FP32 rows | Two-tier, INT8 rows |
 |---|---|---|---|---|
-| all rows | 4.4 / 14.6 | 6.7 / 12.5 | | |
-| 0 | | | 25.6 / 101.2 | 23.6 / 63.7 |
-| 1% | | | 18.4 / 48.9 | 15.9 / 36.0 |
-| 5% | | | 11.6 / 37.9 | 9.5 / 22.6 |
-| 10% | | | 8.2 / 12.6 | 7.2 / 14.2 |
-| 20% | | | 6.4 / 11.3 | 5.6 / 7.2 |
+| all rows | 3.8 / 7.4 | 4.9 / 6.0 | | |
+| 0 | | | 15.7 / 21.2 | 12.9 / 15.1 |
+| 1% | | | 12.7 / 19.0 | 10.3 / 15.0 |
+| 5% | | | 8.2 / 13.6 | 6.6 / 7.7 |
+| 10% | | | 6.4 / 10.5 | 5.3 / 8.3 |
+| 20% | | | 5.6 / 15.9 | 4.4 / 7.1 |
 
 ![Lookup latency vs hot-tier size](experiments/plots/lookup_latency_vs_hot_size.png)
 ![Hit rate vs hot-tier size](experiments/plots/hit_rate_vs_hot_size.png)
@@ -281,11 +281,11 @@ Same setup with FP32 rows, measured in a separate interleaved run. Lookup p50 / 
 
 | Hot tier | Python | C++ | Speedup at p50 | Speedup at p99 |
 |---|---|---|---|---|
-| 0 | 48.1 / 237.8 | 25.3 / 60.1 | 1.9× | 4.0× |
-| 1% | 57.9 / 107.2 | 17.6 / 27.1 | 3.3× | 4.0× |
-| 5% | 49.4 / 91.9 | 10.4 / 24.5 | 4.7× | 3.7× |
-| 10% | 46.9 / 85.0 | 7.9 / 14.4 | 5.9× | 5.9× |
-| 20% | 44.7 / 80.3 | 6.2 / 8.1 | 7.2× | 10.0× |
+| 0 | 29.8 / 35.0 | 14.5 / 15.8 | 2.1× | 2.2× |
+| 1% | 37.9 / 52.6 | 11.9 / 15.1 | 3.2× | 3.5× |
+| 5% | 33.7 / 42.1 | 7.8 / 8.7 | 4.3× | 4.8× |
+| 10% | 32.2 / 42.6 | 6.1 / 9.4 | 5.3× | 4.5× |
+| 20% | 31.0 / 43.3 | 4.9 / 6.7 | 6.4× | 6.5× |
 
 ![C++ vs Python hot tier](experiments/plots/backends/lookup_latency_vs_hot_size.png)
 
@@ -297,10 +297,10 @@ Batch size 1, the first 60,000 validation rows after replaying the first 20,000 
 
 | Store | Hot tier | Lookup | Lookup + model |
 |---|---|---|---|
-| FP32 in RAM | all rows | 0.07 / 0.13 | 0.17 / 0.35 |
-| INT8 in RAM | all rows | 0.14 / 0.31 | 0.25 / 0.63 |
-| Two-tier, INT8 rows | 5% | 0.03 / 0.43 | 0.14 / 1.00 |
-| Two-tier, INT8 rows | 20% | 0.03 / 0.09 | 0.13 / 0.27 |
+| FP32 in RAM | all rows | 0.04 / 0.04 | 0.11 / 0.13 |
+| INT8 in RAM | all rows | 0.08 / 0.10 | 0.15 / 0.19 |
+| Two-tier, INT8 rows | 5% | 0.01 / 0.03 | 0.08 / 0.12 |
+| Two-tier, INT8 rows | 20% | 0.01 / 0.08 | 0.08 / 0.17 |
 
 ### Throughput with dynamic batching
 
@@ -311,14 +311,14 @@ requests and a 1 ms wait.
 
 | Offered (req/s) | No batching: achieved | p50 / p99 (ms) | Batching: achieved | Mean batch | p50 / p99 (ms) |
 |---|---|---|---|---|---|
-| 2,000 | 2,014 | 0.34 / 4.3 | 2,014 | 4.7 | 2.2 / 8.6 |
-| 4,000 | 4,007 | 0.48 / 152 | 4,005 | 8.1 | 1.8 / 8.5 |
-| 8,000 | 5,808 (saturated) | 1,649 / 3,029 | 7,993 | 13.8 | 1.5 / 4.8 |
-| 16,000 | 5,375 (saturated) | 9,109 / 15,565 | 15,969 | 35.9 | 2.1 / 35.6 |
-| 32,000 | 5,751 (saturated) | 20,259 / 36,136 | 31,699 | 115.1 | 4.2 / 11.4 |
+| 2,000 | 2,014 | 0.43 / 2.0 | 2,013 | 5.1 | 2.6 / 5.0 |
+| 4,000 | 4,008 | 0.27 / 1.7 | 4,002 | 8.7 | 2.2 / 5.8 |
+| 8,000 | 8,013 | 0.30 / 7.0 | 7,997 | 15.0 | 1.8 / 3.3 |
+| 16,000 | 9,110 (saturated) | 3,339 / 6,030 | 15,999 | 24.4 | 1.3 / 2.3 |
+| 32,000 | 8,675 (saturated) | 11,809 / 21,323 | 31,819 | 64.4 | 1.9 / 5.1 |
 
 FP32 in RAM, run once at the same rates, saturated at about 4,200 req/s without batching and
-sustained 31,400 req/s with it (p50 3.6 ms, p99 10.8 ms).
+sustained 31,700 req/s with it (p50 3.2 ms, p99 5.0 ms).
 
 ![Request latency vs load](experiments/plots/serving_latency_vs_rate.png)
 
@@ -328,25 +328,26 @@ sustained 31,400 req/s with it (p50 3.6 ms, p99 10.8 ms).
   adds 41 MB to the process instead of 329 MB, and AUC moves by 2×10⁻⁶. INT8 alone, with
   every table in RAM, gives 3.2× (102 MB).
 - **INT8 rows also make the two-tier store faster.** At every hot-tier size, INT8 rows look up
-  faster than FP32 rows (5.6 ms against 6.4 ms at 20%), because each cold read moves 68 bytes
+  faster than FP32 rows (4.4 ms against 5.6 ms at 20%), because each cold read moves 68 bytes
   instead of 256.
-- **The two-tier store is close to in-RAM speed for batches.** At 20%, a batch lookup takes
-  5.6 ms against 4.4 ms for FP32 in RAM. Below about 5% of rows in memory, latency rises
-  quickly as misses go to RocksDB.
+- **The two-tier store matches in-RAM tail latency for batches.** At 20%, a batch lookup takes
+  4.4 ms at p50 against 3.8 ms for FP32 in RAM, and 7.1 ms at p99 against 7.4 ms. Below about
+  5% of rows in memory, latency rises quickly as misses go to RocksDB.
 - **Most of the hit rate comes from repeated IDs within a batch.** `TierManager` counts a
   repeated ID in the same field batch as a hit, so the hit rate is 77.3% with no hot tier at
   all. The LRU raises it to 86% at 1% of rows, 94% at 5% and 98% at 20%. These rates aren't
   directly comparable to the access-skew table, which counts every lookup separately.
-- **The hot tier only pays off in C++.** With the Python hot tier, the p50 stays between 45
-  and 58 ms at every size, because the per-ID Python loop dominates. The C++ hot tier falls
-  from 25 ms to 6.2 ms as the cache grows.
+- **The hot tier only pays off in C++.** With the Python hot tier, the p50 stays between 30
+  and 38 ms at every size, because the per-ID Python loop dominates. The C++ hot tier falls
+  from 14.5 ms to 4.9 ms as the cache grows.
 - **Dynamic batching is what makes the server scale.** One request at a time saturates at
-  about 5,800 req/s, after which queueing drives latency into seconds. Batching sustained
-  31,700 req/s with a p99 of 11 ms. The cost is at low load: at 2,000 req/s, batching raises
-  p50 from 0.34 ms to 2.2 ms, because requests wait for a batch to fill.
+  about 9,100 req/s, after which queueing drives latency into seconds. Batching served 31,800
+  of the 32,000 req/s offered with a p99 of 5.1 ms, 3.5× more. The cost is at low load: at
+  2,000 req/s, batching raises p50 from 0.43 ms to 2.6 ms, because requests wait for a batch
+  to fill.
 - **For single requests, the two-tier store beats FP32 in RAM.** At batch size 1, its lookup
-  takes 0.03 ms against 0.07 ms, because one C++ call replaces 26 numpy indexing operations.
-  That is also why it saturates later without batching (5,800 against 4,200 req/s).
+  takes 0.01 ms against 0.04 ms, because one C++ call replaces 26 numpy indexing operations.
+  That is also why it saturates later without batching (9,100 against 4,200 req/s).
 
 ### Limitations
 
@@ -362,7 +363,7 @@ sustained 31,400 req/s with it (p50 3.6 ms, p99 10.8 ms).
 - **The load generator shares the server's process.** 32,000 req/s is close to what one Python
   thread can send, so it is a lower bound on the batched server's capacity, not its ceiling.
 - **Tail latency is noisy.** Repeats differ by up to 10× at p99 in some configurations, for
-  example 4.6 to 162 ms with batching at 8,000 req/s. Medians are reliable; p99 values are
+  example 2.1 to 25.9 ms with batching at 16,000 req/s. Medians are reliable; p99 values are
   indicative. Every comparison above comes from one interleaved run, because latency on this
   laptop also drifts between sessions.
 
